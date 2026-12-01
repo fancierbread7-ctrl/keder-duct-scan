@@ -47,7 +47,10 @@
     padding:calc(14px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom))}
   .pick.show{display:flex}
   .pick .h{font-size:14px; font-weight:800; letter-spacing:.14em; color:#93c5fd}
-  .pick .m{font-size:30px; font-weight:800; margin:2px 0 12px; font-variant-numeric:tabular-nums}
+  .pick .m{display:flex; align-items:baseline; gap:12px; margin:4px 0 14px; font-weight:800;
+    font-variant-numeric:tabular-nums; line-height:1}
+  .pick .m .f{font-size:28px; opacity:.8}
+  .pick .m .n{font-size:64px; letter-spacing:.02em; overflow-wrap:anywhere}
   .sizes{flex:1; display:grid; grid-template-columns:1fr 1fr; gap:10px; overflow-y:auto; align-content:start}
   .sizes button{min-height:76px; border:0; border-radius:16px; background:#1e293b; color:#fff;
     font-size:26px; font-weight:800; font-variant-numeric:tabular-nums}
@@ -75,9 +78,10 @@
 // The Apps Script /exec URL (backend/Code.js). Set by `python build.py <url>`.
 const API = 'https://script.google.com/macros/s/AKfycbywbVuGB6p2s0-pXTkSdcRiTC9tvwK-71CEoG9zWz5hm0ilZGqrdHvOHN68--KV5Mxc/exec';
 
-const VERSION = 'v7.1';     // shown top-right: tells you at a glance which copy a phone is running
+const VERSION = 'v7.2';     // shown top-right: tells you at a glance which copy a phone is running
 const LINGER_MS = 3000;   // how long a result stays on screen
 const GONE_MS = 1500;     // a label must leave the frame this long before it counts as a new scan
+const CONFIRM = 3;        // a code counts only after this many frames in a row read it identically (~0.3 s)
 const PICK_MS = 60000;    // an untouched size picker closes itself and nothing is started
 const FORMATS = ['code_128', 'code_39', 'code_93', 'codabar', 'qr_code', 'data_matrix'];
 
@@ -91,7 +95,8 @@ const $ = id => document.getElementById(id);
 // unknown = next scan STARTS it, S = next scan FINISHES it, F = done.
 const state = new Map();
 const inflight = new Set();
-const lastSeen = new Map();  // raw text -> last frame it was in
+const seen = new Map();      // raw text -> {n: frames in a row, frame, at: last seen ms, fired}
+let frame = 0;
 let finished = 0, started = 0;
 
 // Same rule as parseCode() in Code.js - keep the two in step.
@@ -178,7 +183,10 @@ function pickSize(p) {
       b.onclick = () => close(s);
       box.appendChild(b);
     }
-    $('pickWhat').textContent = label(p);
+    // the sticker number big, so a misread number is obvious before a size gets tapped
+    $('pickWhat').innerHTML = '<span class="f"></span><span class="n"></span>';
+    $('pickWhat').children[0].textContent = p.finisher;
+    $('pickWhat').children[1].textContent = '#' + p.item;
     $('pick').classList.add('show');
     const timer = setTimeout(() => close(null), PICK_MS);
     function close(s) {
@@ -356,11 +364,18 @@ async function start() {
     if (v.readyState >= 2 && !document.hidden) {
       try {
         const now = performance.now();
+        frame++;
         for (const b of await det.detect(v)) {
           const raw = b.rawValue;
-          const prev = lastSeen.get(raw);
-          lastSeen.set(raw, now);   // kept up while the picker is open, so a label still in view isn't re-read after the tap
-          if (!picking && (!prev || now - prev > GONE_MS)) handle(raw);
+          let s = seen.get(raw);
+          // gone from view long enough: the next sighting is a new scan
+          if (!s || now - s.at > GONE_MS) { s = { n: 0, fired: false }; seen.set(raw, s); }
+          s.n = s.frame === frame - 1 ? s.n + 1 : 1;   // consecutive frames with this exact text
+          s.frame = frame; s.at = now;
+          // anything in view while the picker is up is used up, so it isn't read again after the tap
+          if (picking) { s.fired = true; continue; }
+          // a one-frame misread (e.g. two labels stitched into one number) never gets CONFIRM frames in a row
+          if (!s.fired && s.n >= CONFIRM) { s.fired = true; handle(raw); }
         }
       } catch (e) {}
     }

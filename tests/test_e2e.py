@@ -51,7 +51,8 @@ def frame(code):
         im.paste(lab, ((640 - lab.width) // 2, (480 - lab.height) // 2))
     out = io.BytesIO(); im.save(out, "JPEG", quality=90); return out.getvalue()
 
-script = [("DCT-1234", 30), (None, 150), ("PLM-7", 30), (None, 150)]  # ~30 fps -> 12 s loop
+# CTR-777 flashes for 2 frames (~0.07 s): a one-off misread the app must ignore
+script = [("DCT-1234", 30), (None, 70), ("CTR-777", 2), (None, 78), ("PLM-7", 30), (None, 150)]  # ~30 fps -> 12 s loop
 mjpeg = TMP / "cam.mjpeg"
 with open(mjpeg, "wb") as f:
     for code, n in script:
@@ -139,6 +140,8 @@ assert has("warn", "SAVED ON PHONE", "PLM", '12" x 8\''), log
 assert has("ok", "FINISHED", "DCT", '20" x 25\'', "min"), log
 assert has("ok", "FINISHED", "PLM", '12" x 8\''), log
 assert has("dup", "DCT", "already finished"), log
+assert not any("CTR" in l for l in log), log                       # the 2-frame flash never became a scan
+assert not any(q.get("code", "").startswith("CTR") for q, _ in calls), calls
 assert has("warn", "ALREADY STARTED", "DCT"), log
 assert not any(l.startswith("warn") and ("NOT ADDED" in l or "NOT STARTED" in l) for l in log), log
 
