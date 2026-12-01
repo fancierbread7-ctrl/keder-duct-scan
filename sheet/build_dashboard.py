@@ -113,14 +113,14 @@ SHIFT_LOG = f"""=IFERROR(LET(
   HSTACK(k, ducts, paid, mpd, dph, live, lp, state)), "")"""
 
 # ---------------- Ducts: one row per started duct (v7 START/FINISH pairs) ----------------
-DUCTS = f"""=IFERROR(LET(
+DUCTS = f"""=IF(COUNTIF({FR}!E2:E, "START")=0, "", IFERROR(LET(
   s, FILTER({{{FR}!A2:A, {FR}!B2:B, {FR}!D2:D, {FR}!F2:F}}, {FR}!E2:E="START", ISNUMBER({FR}!A2:A)),
   fc, IFERROR(FILTER({FR}!D2:D, {FR}!E2:E="FINISH"), "-"), fa, IFERROR(FILTER({FR}!A2:A, {FR}!E2:E="FINISH"), ""),
   st, INDEX(s, 0, 1), code, INDEX(s, 0, 3),
   fin, MAP(code, LAMBDA(c, IFERROR(XLOOKUP(c, fc, fa, ""), ""))),
   mins, MAP(st, fin, LAMBDA(a, b, IF(b="", "", ROUND((b - a) * 1440, 1)))),
   stat, MAP(fin, LAMBDA(b, IF(b="", "open", "done"))),
-  SORT(HSTACK(st, fin, INDEX(s, 0, 2), code, INDEX(s, 0, 4), mins, stat), 1, FALSE)), "")"""
+  SORT(HSTACK(st, fin, INDEX(s, 0, 2), code, INDEX(s, 0, 4), mins, stat), 1, FALSE)), ""))"""
 D_ = lambda col: f"Ducts!{col}2:{col}"
 
 # ---------------- Dashboard ----------------
@@ -215,8 +215,8 @@ TIMED = timed("A", D_("C")) + [""] + timed("H", D_("E"))
 OPEN_HEAD = [[f'="OPEN NOW — started, not finished yet: "&COUNTIF({D_("G")}, "open")&'
               f'"   (still open after the shift = the finish scan was missed)"']]
 OPEN_COLS = [["Started", "Finisher", "Barcode", "Size", "Open (min)"]]
-OPEN = [f'=IFERROR(SORT(LET(o, FILTER({{{D_("A")}, {D_("C")}, {D_("D")}, {D_("E")}}}, {D_("G")}="open"), '
-        f'HSTACK(o, MAP(INDEX(o, 0, 1), LAMBDA(a, ROUND((NOW() - a) * 1440, 0))))), 1, TRUE), "none")']
+OPEN = [f'=IF(COUNTIF({D_("G")}, "open")=0, "none", IFERROR(SORT(LET(o, FILTER({{{D_("A")}, {D_("C")}, {D_("D")}, {D_("E")}}}, {D_("G")}="open"), '
+        f'HSTACK(o, MAP(INDEX(o, 0, 1), LAMBDA(a, ROUND((NOW() - a) * 1440, 0))))), 1, TRUE), "none"))']
 
 # ---------------- formatting helpers ----------------
 NAVY = {"red": .07, "green": .16, "blue": .25}
