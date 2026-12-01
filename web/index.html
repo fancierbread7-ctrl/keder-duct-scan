@@ -50,7 +50,7 @@
   .pick .m{font-size:30px; font-weight:800; margin:2px 0 12px; font-variant-numeric:tabular-nums}
   .sizes{flex:1; display:grid; grid-template-columns:1fr 1fr; gap:10px; overflow-y:auto; align-content:start}
   .sizes button{min-height:76px; border:0; border-radius:16px; background:#1e293b; color:#fff;
-    font-size:34px; font-weight:800; font-variant-numeric:tabular-nums}
+    font-size:26px; font-weight:800; font-variant-numeric:tabular-nums}
   .sizes button.last{outline:4px solid #60a5fa; background:#1e3a8a}
   .sizes button:active{background:var(--go)}
   .cancel{margin-top:12px; min-height:60px; border:0; border-radius:16px; background:#3f1d1d; color:#fecaca;
@@ -75,7 +75,7 @@
 // The Apps Script /exec URL (backend/Code.js). Set by `python build.py <url>`.
 const API = '__API__';
 
-const VERSION = 'v7';     // shown top-right: tells you at a glance which copy a phone is running
+const VERSION = 'v7.1';     // shown top-right: tells you at a glance which copy a phone is running
 const LINGER_MS = 3000;   // how long a result stays on screen
 const GONE_MS = 1500;     // a label must leave the frame this long before it counts as a new scan
 const PICK_MS = 60000;    // an untouched size picker closes itself and nothing is started
@@ -83,7 +83,7 @@ const FORMATS = ['code_128', 'code_39', 'code_93', 'codabar', 'qr_code', 'data_m
 
 // The backend's list and hold win; these are only used until the first answer
 // arrives (or with no signal on a fresh install). Keep in step with Code.js.
-let SIZES = ['3"', '4"', '5"', '6"', '7"', '8"', '9"', '10"', '12"', '14"', '16"'];
+let SIZES = ['20" x 25\'', '20" x 5\'', '12" x 25\'', '12" x 8\'', '24" x 4\'', '24" x 10\'', '18" x 25\'', '16" x 25\'', 'Dog tunnel', 'Other'];
 let HOLD_SEC = 30;
 
 const $ = id => document.getElementById(id);

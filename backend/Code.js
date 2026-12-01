@@ -54,10 +54,11 @@ const WIDTH = 6;
 // A second scan this soon after the START is a double scan, not a finish.
 const HOLD_SEC = 30;
 
-// Duct sizes for the phone's size picker. PLACEHOLDER until Abraham confirms
-// the real list (asked 2026-12-01). Phones fetch this list, so changing it is
-// a backend push + redeploy only - no phone update.
-const SIZES = ['3"', '4"', '5"', '6"', '7"', '8"', '9"', '10"', '12"', '14"', '16"'];
+// The phone's size buttons: diameter x length, ordered by how many the FX100
+// made Jul-Dec 2026 (FX100 production log) + Abraham's 7/8/2026 product list
+// (18"x25', dog tunnels). Pitch is left off - it doesn't change the finishing.
+// Phones fetch this list, so changing it is a backend push + redeploy only.
+const SIZES = ['20" x 25\'', '20" x 5\'', '12" x 25\'', '12" x 8\'', '24" x 4\'', '24" x 10\'', '18" x 25\'', '16" x 25\'', 'Dog tunnel', 'Other'];
 
 // A phone's own scan time is used (offline scans are sent late) when it is no
 // older than this and not in the future; otherwise the server's clock.

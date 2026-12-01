@@ -3,8 +3,8 @@ and the REAL backend/Code.js answering (run under node by gas_bridge.js, the
 sheet kept in a JSON file). Hold is set to 13 s so every case fits in ~45 s.
 
 The camera feed loops every ~12 s: DCT-1234, blank, PLM-7, blank.
-  DCT  0 s  new        -> size picker -> tap 6"  -> STARTED      (blue)
-  PLM  6 s  new        -> size picker -> tap 4"  -> request fails -> SAVED ON PHONE
+  DCT  0 s  new        -> size picker -> tap 20" x 25'  -> STARTED      (blue)
+  PLM  6 s  new        -> size picker -> tap 12" x 8'  -> request fails -> SAVED ON PHONE
   DCT 12 s  started    -> inside the 13 s hold   -> ALREADY STARTED (amber, nothing written)
   PLM 18 s  started    -> inside the hold        -> ALREADY STARTED (queued START has gone through by now)
   DCT 24 s  started    -> past the hold          -> FINISHED     (green)
@@ -82,7 +82,7 @@ def api(route):
     route.fulfill(status=200, body=out, headers={
         "content-type": "application/json", "access-control-allow-origin": "*"})
 
-SIZE_FOR = {"DCT": '6"', "PLM": '4"'}
+SIZE_FOR = {"DCT": '20" x 25\'', "PLM": '12" x 8\''}
 with sync_playwright() as p:
     b = p.chromium.launch(args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
                                 "--use-file-for-fake-video-capture=" + str(mjpeg)])
@@ -108,7 +108,8 @@ with sync_playwright() as p:
                 if not shot:
                     pg.wait_for_timeout(300); pg.screenshot(path=str(TMP / "picker.png")); shot = True
                 who = pg.inner_text("#pickWhat")[:3]
-                pg.click("#sizes button:text-is('%s')" % SIZE_FOR[who].replace("'", "\\'"))
+                pg.evaluate("s => [...document.querySelectorAll('#sizes button')].find(b => b.textContent === s).click()",
+                            SIZE_FOR[who])
             log = pg.evaluate("window.__log")
             if any(l.startswith("dup") and "DCT" in l for l in log) and \
                sum(1 for l in log if "FINISHED" in l) >= 2:
@@ -133,10 +134,10 @@ rows = json.loads(STATE.read_text())
 for r in rows: print("    row:", r)
 
 has = lambda kind, *words: any(l.startswith(kind) and all(w in l for w in words) for l in log)
-assert has("go", "STARTED", "DCT", '6"'), log
-assert has("warn", "SAVED ON PHONE", "PLM", '4"'), log
-assert has("ok", "FINISHED", "DCT", '6"', "min"), log
-assert has("ok", "FINISHED", "PLM", '4"'), log
+assert has("go", "STARTED", "DCT", '20" x 25\''), log
+assert has("warn", "SAVED ON PHONE", "PLM", '12" x 8\''), log
+assert has("ok", "FINISHED", "DCT", '20" x 25\'', "min"), log
+assert has("ok", "FINISHED", "PLM", '12" x 8\''), log
 assert has("dup", "DCT", "already finished"), log
 assert has("warn", "ALREADY STARTED", "DCT"), log
 assert not any(l.startswith("warn") and ("NOT ADDED" in l or "NOT STARTED" in l) for l in log), log
@@ -144,8 +145,8 @@ assert not any(l.startswith("warn") and ("NOT ADDED" in l or "NOT STARTED" in l)
 # the sheet: legacy row untouched, then exactly one START + one FINISH per duct, sizes carried
 assert rows[0] == [{"$d": LEGACY_T}, "STR", "5", "STR-5"], rows[0]
 got = sorted((r[3], r[4], r[5]) for r in rows[1:])
-assert got == [("DCT-1234", "FINISH", '6"'), ("DCT-1234", "START", '6"'),
-               ("PLM-7", "FINISH", '4"'), ("PLM-7", "START", '4"')], got
+assert got == [("DCT-1234", "FINISH", '20" x 25\''), ("DCT-1234", "START", '20" x 25\''),
+               ("PLM-7", "FINISH", '12" x 8\''), ("PLM-7", "START", '12" x 8\'')], got
 # the PLM START that failed in transit carries the time it was scanned, not the time it got through
 plm_start = next(r for r in rows if r[3] == "PLM-7" and r[4] == "START")
 assert abs(plm_start[0]["$d"] - int(failed[0]["t"])) == 0, (plm_start, failed)

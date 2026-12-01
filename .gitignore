@@ -1,3 +1,4 @@
 tests/_e2e/
 __pycache__/
 .clasp.json
+test-labels/
