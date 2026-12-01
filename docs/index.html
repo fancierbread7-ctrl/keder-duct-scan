@@ -13,7 +13,7 @@
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <style>
-  :root{ --bg:#0b0f14; --ink:#fff; --ok:#15803d; --dup:#dc2626; --warn:#b45309; --wait:#334155; }
+  :root{ --bg:#0b0f14; --ink:#fff; --ok:#15803d; --go:#1d4ed8; --dup:#dc2626; --warn:#b45309; --wait:#334155; }
   *{box-sizing:border-box; margin:0; -webkit-tap-highlight-color:transparent}
   html,body{height:100%; background:var(--bg); color:var(--ink); overflow:hidden;
     font:16px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
@@ -32,7 +32,8 @@
     display:flex; flex-direction:column-reverse; gap:8px; z-index:3; pointer-events:none}
   .toast{border-radius:16px; padding:14px 16px; background:var(--wait);
     box-shadow:0 8px 24px #0008; animation:in .15s ease-out}
-  .toast.ok{background:var(--ok)} .toast.dup{background:var(--dup)} .toast.warn{background:var(--warn)}
+  .toast.ok{background:var(--ok)} .toast.go{background:var(--go)}
+  .toast.dup{background:var(--dup)} .toast.warn{background:var(--warn)}
   .toast .h{font-size:13px; font-weight:800; letter-spacing:.12em; opacity:.9}
   .toast .m{font-size:26px; font-weight:800; margin-top:2px; font-variant-numeric:tabular-nums}
   .toast .s{font-size:15px; opacity:.92; margin-top:2px}
@@ -41,6 +42,19 @@
   .msg{position:fixed; inset:0; display:none; place-items:center; text-align:center; padding:24px; z-index:4;
     background:var(--bg)}
   .msg.show{display:grid} .msg b{display:block; font-size:22px; margin-bottom:8px}
+  /* size picker: full screen, big targets, one tap */
+  .pick{position:fixed; inset:0; z-index:5; display:none; flex-direction:column; background:var(--bg);
+    padding:calc(14px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom))}
+  .pick.show{display:flex}
+  .pick .h{font-size:14px; font-weight:800; letter-spacing:.14em; color:#93c5fd}
+  .pick .m{font-size:30px; font-weight:800; margin:2px 0 12px; font-variant-numeric:tabular-nums}
+  .sizes{flex:1; display:grid; grid-template-columns:1fr 1fr; gap:10px; overflow-y:auto; align-content:start}
+  .sizes button{min-height:76px; border:0; border-radius:16px; background:#1e293b; color:#fff;
+    font-size:34px; font-weight:800; font-variant-numeric:tabular-nums}
+  .sizes button.last{outline:4px solid #60a5fa; background:#1e3a8a}
+  .sizes button:active{background:var(--go)}
+  .cancel{margin-top:12px; min-height:60px; border:0; border-radius:16px; background:#3f1d1d; color:#fecaca;
+    font-size:20px; font-weight:800}
 </style>
 </head>
 <body>
@@ -50,21 +64,35 @@
   <span class="count"><span id="count"></span> <span id="ver" style="opacity:.5"></span></span></div>
 <div class="toasts" id="toasts"></div>
 <div class="msg" id="msg"></div>
+<div class="pick" id="pick">
+  <div class="h">NEW DUCT — TAP THE SIZE</div>
+  <div class="m" id="pickWhat"></div>
+  <div class="sizes" id="sizes"></div>
+  <button class="cancel" id="cancel">Cancel — don't start</button>
+</div>
 
 <script type="module">
 // The Apps Script /exec URL (backend/Code.js). Set by `python build.py <url>`.
 const API = 'https://script.google.com/macros/s/AKfycbywbVuGB6p2s0-pXTkSdcRiTC9tvwK-71CEoG9zWz5hm0ilZGqrdHvOHN68--KV5Mxc/exec';
 
-const VERSION = 'v6';     // shown top-right: tells you at a glance which copy a phone is running
+const VERSION = 'v7';     // shown top-right: tells you at a glance which copy a phone is running
 const LINGER_MS = 3000;   // how long a result stays on screen
 const GONE_MS = 1500;     // a label must leave the frame this long before it counts as a new scan
+const PICK_MS = 60000;    // an untouched size picker closes itself and nothing is started
 const FORMATS = ['code_128', 'code_39', 'code_93', 'codabar', 'qr_code', 'data_matrix'];
 
+// The backend's list and hold win; these are only used until the first answer
+// arrives (or with no signal on a fresh install). Keep in step with Code.js.
+let SIZES = ['3"', '4"', '5"', '6"', '7"', '8"', '9"', '10"', '12"', '14"', '16"'];
+let HOLD_SEC = 30;
+
 const $ = id => document.getElementById(id);
-const done = new Map();      // code -> 'h:mm:ss a' already in the sheet
+// code -> {s:'S'|'F', at:'h:mm:ss a', size, t: start ms}. One sticker:
+// unknown = next scan STARTS it, S = next scan FINISHES it, F = done.
+const state = new Map();
 const inflight = new Set();
 const lastSeen = new Map();  // raw text -> last frame it was in
-let sessionCount = 0;
+let finished = 0, started = 0;
 
 // Same rule as parseCode() in Code.js - keep the two in step.
 function parseCode(raw) {
@@ -72,6 +100,12 @@ function parseCode(raw) {
   const m = /^([A-Z]{3})-?0*(\d+)$/.exec(s);
   return m ? { finisher: m[1], item: m[2], code: m[1] + '-' + m[2] } : null;
 }
+
+const store = {
+  get: (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+SIZES = store.get('duct-sizes', SIZES);
 
 /* ---------- feedback ---------- */
 let ac;
@@ -105,64 +139,153 @@ function toast(kind, head, main, sub, el) {
   return el;
 }
 const label = p => p.finisher + '   item ' + p.item;
+const counter = () => { $('count').textContent = started + ' started · ' + finished + ' done'; };
+const clock = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+
+function showHeld(p, s, el) {
+  toast('warn', 'ALREADY STARTED', label(p) + (s.size ? '   ' + s.size : ''),
+        'started at ' + s.at + ' — scan again when the duct is done', el);
+  beep(false);
+}
 
 function showResult(r, el) {
   const p = { finisher: r.finisher, item: r.item };
+  const sz = r.size ? '   ' + r.size : '';
+  if (r.held) return showHeld(p, { at: r.at, size: r.size }, el);
   if (r.dup) {
-    toast('dup', 'DUPLICATE — NOT ADDED', label(p), 'already entered at ' + (r.at || 'an earlier scan'), el);
+    toast('dup', 'DUPLICATE — NOT ADDED', label(p) + sz, 'already finished at ' + (r.at || 'an earlier scan'), el);
     beep(false);
+  } else if (r.event === 'START') {
+    toast('go', '▶ STARTED', label(p) + sz, 'started at ' + r.at + ' — scan again when done', el);
+    beep(true); started++; counter();
   } else {
-    toast('ok', '✓ CONFIRMED', label(p), 'entered at ' + r.at, el);
-    beep(true);
-    $('count').textContent = ++sessionCount + ' scanned';
+    toast('ok', '✓ FINISHED', label(p) + sz,
+          'done at ' + r.at + (r.mins != null ? '  ·  ' + r.mins + ' min' : ''), el);
+    beep(true); finished++; counter();
   }
 }
 
+/* ---------- size picker ---------- */
+let picking = null;   // {p, t, resolve, timer} while the picker is open
+function pickSize(p) {
+  return new Promise(resolve => {
+    const last = store.get('duct-last-size', '');
+    const box = $('sizes'); box.innerHTML = '';
+    for (const s of SIZES) {
+      const b = document.createElement('button');
+      b.textContent = s;
+      if (s === last) b.className = 'last';
+      b.onclick = () => close(s);
+      box.appendChild(b);
+    }
+    $('pickWhat').textContent = label(p);
+    $('pick').classList.add('show');
+    const timer = setTimeout(() => close(null), PICK_MS);
+    function close(s) {
+      clearTimeout(timer);
+      $('pick').classList.remove('show');
+      picking = null;
+      if (s) store.set('duct-last-size', s);
+      resolve(s);
+    }
+    picking = { p, close };
+  });
+}
+$('cancel').onclick = () => picking && picking.close(null);
+
 /* ---------- server ---------- */
-async function post(code) {
+async function post(item) {
+  let q = '?code=' + encodeURIComponent(item.code) + '&t=' + item.t;
+  if (item.size) q += '&size=' + encodeURIComponent(item.size);
+  if (!item.legacy) q += '&v=7';
   let res;
-  try { res = await fetch(API + '?code=' + encodeURIComponent(code), { cache: 'no-store' }); }
+  try { res = await fetch(API + q, { cache: 'no-store' }); }
   // online but refused: Google's Access Denied page carries no CORS header, so it surfaces as a network error
   catch (e) { throw new Error(navigator.onLine ? 'backend' : 'offline'); }
   // Apps Script answers with an HTML sign-in page until the owner has run setup()
   try { return await res.json(); } catch (e) { throw new Error('backend'); }
 }
 
+function remember(r) {
+  if (!r.ok || r.needSize) return;
+  if (r.event === 'START') state.set(r.code, { s: 'S', at: r.at, size: r.size || '', t: r.t || Date.now() });
+  else state.set(r.code, { s: 'F', at: r.at, size: r.size || '' });
+}
+
 async function handle(raw) {
+  const t = Date.now();   // the moment of the scan - START/FINISH times come from here
   const p = parseCode(raw);
+  if (picking) return;    // one duct at a time while the size picker is up
   if (!p) { toast('warn', 'NOT A DUCT LABEL', String(raw).slice(0, 24)); beep(false); return; }
   if (inflight.has(p.code)) return;
-  if (done.has(p.code)) { showResult({ ...p, dup: true, at: done.get(p.code) }); return; }
+
+  const s = state.get(p.code);
+  if (s && s.s === 'F') {
+    toast('dup', 'DUPLICATE — NOT ADDED', label(p) + (s.size ? '   ' + s.size : ''), 'already finished at ' + s.at);
+    beep(false); return;
+  }
+  if (s && s.s === 'S' && t - s.t < HOLD_SEC * 1000) return showHeld(p, s);
 
   inflight.add(p.code);
-  const el = toast('wait', 'SENDING…', label(p));
   try {
-    const r = await post(p.code);
-    if (!r.ok) { toast('warn', 'NOT ADDED', label(p), r.error, el); beep(false); return; }
-    done.set(r.code, r.at);
-    showResult(r, el);
-  } catch (e) {
-    queue(p.code);
-    toast('warn', e.message === 'backend' ? 'SERVER REFUSED — SAVED ON PHONE' : 'NO SIGNAL — SAVED ON PHONE',
-          label(p), 'will send automatically', el);
+    let size = '';
+    if (!s) {                       // never seen: this scan STARTS the duct
+      size = await pickSize(p);
+      if (!size) { toast('warn', 'NOT STARTED', label(p), 'no size picked — scan it again'); return; }
+    }
+    await send({ code: p.code, size, t }, p);
   } finally {
     inflight.delete(p.code);
   }
 }
 
-/* ---------- offline queue ---------- */
-const Q = 'duct-scan-queue';
-const readQ = () => { try { return JSON.parse(localStorage.getItem(Q) || '[]'); } catch (e) { return []; } };
-const writeQ = q => { try { localStorage.setItem(Q, JSON.stringify(q)); } catch (e) {} };
-function queue(code) { const q = readQ(); if (!q.includes(code)) { q.push(code); writeQ(q); } }
-async function flushQ() {
-  for (const code of readQ()) {
-    try {
-      const r = await post(code);
-      writeQ(readQ().filter(c => c !== code));
-      if (r.ok) { done.set(r.code, r.at); showResult(r); }
-    } catch (e) { return; }  // still offline, try later
+async function send(item, p) {
+  const el = toast('wait', 'SENDING…', label(p));
+  try {
+    // scans waiting on this phone go first, in order - a FINISH must never reach the sheet before its START
+    if (readQ().length) { await flushQ(); if (readQ().length) throw new Error(navigator.onLine ? 'backend' : 'offline'); }
+    let r = await post(item);
+    if (r.needSize) {               // the sheet has no START for it after all (e.g. a row was deleted)
+      el.remove();
+      const size = await pickSize(p);
+      if (!size) { toast('warn', 'NOT STARTED', label(p), 'no size picked — scan it again'); return; }
+      return send({ ...item, size }, p);
+    }
+    if (!r.ok) { toast('warn', 'NOT ADDED', label(p), r.error, el); beep(false); return; }
+    remember(r);
+    showResult(r, el);
+  } catch (e) {
+    queue(item);
+    // act as if it went through, so the second scan of this duct still works with no signal
+    const s = state.get(item.code);
+    if (s && s.s === 'S') state.set(item.code, { ...s, s: 'F', at: clock(item.t) });
+    else state.set(item.code, { s: 'S', at: clock(item.t), size: item.size, t: item.t });
+    toast('warn', e.message === 'backend' ? 'SERVER REFUSED — SAVED ON PHONE' : 'NO SIGNAL — SAVED ON PHONE',
+          label(p) + (item.size ? '   ' + item.size : ''),
+          (s ? 'finish' : 'start') + ' at ' + clock(item.t) + ' will send automatically', el);
   }
+}
+
+/* ---------- offline queue: [{code, size, t}], sent in scan order ---------- */
+const Q = 'duct-scan-queue';
+// v6 kept bare codes here; send those the old way so they are recorded, not dropped
+const readQ = () => store.get(Q, []).map(x => typeof x === 'string' ? { code: x, t: '', legacy: true } : x);
+const writeQ = q => store.set(Q, q);
+function queue(item) {
+  const q = readQ();
+  if (!q.some(x => x.code === item.code && x.t === item.t)) { q.push(item); writeQ(q); }
+}
+let flushing = null;   // the run in progress, so a caller can wait for it instead of skipping it
+function flushQ() {
+  if (!flushing) flushing = (async () => {
+    for (const item of readQ()) {
+      let r;
+      try { r = await post(item); } catch (e) { return; }  // still offline, try later
+      writeQ(readQ().filter(x => !(x.code === item.code && x.t === item.t)));
+      if (r.ok && !r.needSize) { remember(r); if (!r.dup) showResult(r); }
+    }
+  })().finally(() => { flushing = null; });
+  return flushing;
 }
 addEventListener('online', flushQ);
 setInterval(flushQ, 15000);
@@ -198,6 +321,25 @@ function fatal(title, text) {
   $('msg').classList.add('show');
 }
 
+// what the sheet says about every sticker, plus the size list and the hold
+async function seed() {
+  try {
+    const d = await (await fetch(API + '?codes=2', { cache: 'no-store' })).json();
+    if (!d.ok) return;
+    if (Array.isArray(d.sizes) && d.sizes.length) { SIZES = d.sizes; store.set('duct-sizes', SIZES); }
+    if (d.hold) HOLD_SEC = d.hold;
+    // rebuilt, not merged: a row deleted from the sheet to fix a mistake can be scanned again
+    state.clear();
+    for (const [c, s, at, size, t] of d.codes) state.set(c, { s, at, size, t });
+    // scans still waiting on this phone are newer than the sheet
+    for (const item of readQ()) {
+      const cur = state.get(item.code);
+      if (cur && cur.s === 'S') state.set(item.code, { ...cur, s: 'F', at: clock(item.t) });
+      else if (!cur) state.set(item.code, { s: 'S', at: clock(item.t), size: item.size, t: item.t });
+    }
+  } catch (e) {}
+}
+
 let stream;
 async function start() {
   if (!API.startsWith('https:')) return fatal('Not configured', 'Run build.py with the Apps Script /exec URL.');
@@ -217,8 +359,8 @@ async function start() {
         for (const b of await det.detect(v)) {
           const raw = b.rawValue;
           const prev = lastSeen.get(raw);
-          lastSeen.set(raw, now);
-          if (!prev || now - prev > GONE_MS) handle(raw);
+          lastSeen.set(raw, now);   // kept up while the picker is open, so a label still in view isn't re-read after the tap
+          if (!picking && (!prev || now - prev > GONE_MS)) handle(raw);
         }
       } catch (e) {}
     }
@@ -226,12 +368,7 @@ async function start() {
   };
   tick();
 
-  // seed known codes so a dup goes red instantly, then keep them fresh
-  const seed = () => fetch(API + '?codes=1').then(r => r.json())
-    // rebuilt, not merged: a row deleted from the sheet to fix a mistake can be scanned again
-    .then(d => { if (!d.ok) return; done.clear(); d.codes.forEach(([c, at]) => done.set(c, at)); })
-    .catch(() => {});
-  seed(); setInterval(seed, 60000);
+  await seed(); setInterval(seed, 60000);
   flushQ();
 }
 
@@ -244,12 +381,12 @@ async function wake() { try { lock = await navigator.wakeLock.request('screen');
 const openedAt = Date.now();
 let reloading = false;
 if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('controllerchange', () => {
-  if (!reloading && !readQ().length) { reloading = true; location.reload(); }
+  if (!reloading && !readQ().length && !picking) { reloading = true; location.reload(); }
 });
 document.addEventListener('visibilitychange', async () => {
   if (document.hidden) return;
   try { (await navigator.serviceWorker.getRegistration())?.update(); } catch (e) {}
-  if (Date.now() - openedAt > 3600e3 && !readQ().length) return location.reload();
+  if (Date.now() - openedAt > 3600e3 && !readQ().length && !picking) return location.reload();
   flushQ();
   wake();
   const live = stream && stream.getVideoTracks().some(t => t.readyState === 'live');
@@ -260,6 +397,7 @@ addEventListener('offline', () => $('dot').classList.add('off'));
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 $('ver').textContent = VERSION;
+counter();
 wake();
 start();
 </script>

@@ -14,6 +14,13 @@ TWO RATES, because finishers sometimes save their scans for the end of the shift
   SCANNED LIVE % = share of a finisher's scans that were not batch scans - says
               how far to trust their live cycle.
 
+START / FINISH (from 2026-12-01): each sticker now gets a START row and a
+FINISH row (Event in column E, Size in F). Rows before that have no Event.
+A duct is counted ONCE, at its first scan (START, or the single pre-v7 scan),
+so a forgotten finish scan never drops a duct from the counts; FINISH rows
+only feed the Ducts tab (actual start-to-finish minutes, by finisher and
+size) and the open-ducts list on the Dashboard.
+
 A scan belongs to the shift whose window [start, end + late grace] holds it;
 overnight shifts (end < start) belong to the day they started. A scan outside
 every window counts nowhere and is reported on the dashboard.
@@ -70,7 +77,7 @@ SHIFTS = [
 
 # ---------------- Cycles: one row per scan ----------------
 CYCLES = f"""=IFERROR(LET(
-  r, FILTER({{{FR}!A2:A, {FR}!B2:B, {FR}!D2:D}}, ISNUMBER({FR}!A2:A), {FR}!B2:B<>""),
+  r, FILTER({{{FR}!A2:A, {FR}!B2:B, {FR}!D2:D}}, ISNUMBER({FR}!A2:A), {FR}!B2:B<>"", {FR}!E2:E<>"FINISH"),
   d, SORT(r, 2, TRUE, 1, TRUE),
   n, ROWS(d), t, INDEX(d, 0, 1), f, INDEX(d, 0, 2),
   mn, {MINCYC}/1440, mx, {MAXGAP},
@@ -104,6 +111,17 @@ SHIFT_LOG = f"""=IFERROR(LET(
   lp, MAP(dt, sh, fi, ducts, LAMBDA(a, b, c, n, COUNTIFS({C_('I')}, a, {C_('H')}, b, {C_('B')}, c, {C_('G')}, "<>yes") / n)),
   state, MAP(dt, sh, len, LAMBDA(a, b, L, IF(NOW() < a + XLOOKUP(b, {SHIFT_NAMES}, {SHIFT_START}) + L/1440, "in progress", "done"))),
   HSTACK(k, ducts, paid, mpd, dph, live, lp, state)), "")"""
+
+# ---------------- Ducts: one row per started duct (v7 START/FINISH pairs) ----------------
+DUCTS = f"""=IFERROR(LET(
+  s, FILTER({{{FR}!A2:A, {FR}!B2:B, {FR}!D2:D, {FR}!F2:F}}, {FR}!E2:E="START", ISNUMBER({FR}!A2:A)),
+  fc, IFERROR(FILTER({FR}!D2:D, {FR}!E2:E="FINISH"), "-"), fa, IFERROR(FILTER({FR}!A2:A, {FR}!E2:E="FINISH"), ""),
+  st, INDEX(s, 0, 1), code, INDEX(s, 0, 3),
+  fin, MAP(code, LAMBDA(c, IFERROR(XLOOKUP(c, fc, fa, ""), ""))),
+  mins, MAP(st, fin, LAMBDA(a, b, IF(b="", "", ROUND((b - a) * 1440, 1)))),
+  stat, MAP(fin, LAMBDA(b, IF(b="", "open", "done"))),
+  SORT(HSTACK(st, fin, INDEX(s, 0, 2), code, INDEX(s, 0, 4), mins, stat), 1, FALSE)), "")"""
+D_ = lambda col: f"Ducts!{col}2:{col}"
 
 # ---------------- Dashboard ----------------
 A = f"A{F0}:A{F1}"
@@ -170,6 +188,36 @@ TEAM = [
     f'COUNTIFS(Cycles!H2:H, "<>outside shift", Cycles!B2:B, "<>"), 2), "—")',
 ]
 
+# ---------------- Dashboard, lower half: actual time per duct + open ducts ----------------
+T_HEAD = TEAM_ROW + 2                 # section title
+T_COLS = T_HEAD + 1                   # column headers
+T0_, T1_ = T_COLS + 1, T_COLS + 12    # 12 rows each: finishers in A-F, sizes in H-M
+O_HEAD = T1_ + 2                      # open ducts title
+O_COLS = O_HEAD + 1
+O0 = O_COLS + 1                       # open-duct list spills down from here
+DASH_ROWS = O0 + 60
+
+
+def timed(key_col, key_rng):
+    """Ducts timed / avg / median / fastest / slowest minutes per key (finisher or size), finished ducts only."""
+    k = f"{key_col}{T0_}:{key_col}{T1_}"
+    m = lambda f: (f'=MAP({k}, LAMBDA(a, IF(a="", "", IFERROR(ROUND({f}(FILTER({D_("F")}, {key_rng}=a, '
+                   f'{D_("G")}="done")), 1), "—"))))')
+    return [f'=IFERROR(SORT(UNIQUE(FILTER({key_rng}, {D_("G")}="done", {key_rng}<>""))), "")',
+            f'=MAP({k}, LAMBDA(a, IF(a="", "", COUNTIFS({key_rng}, a, {D_("G")}, "done"))))',
+            m("AVERAGE"), m("MEDIAN"), m("MIN"), m("MAX")]
+
+
+TIMED_HEAD = [["ACTUAL TIME ON EACH DUCT — start scan to finish scan (ducts started 12/1/2026 on)"]]
+TIMED_COLS = [["Finisher", "Ducts timed", "Avg min", "Median min", "Fastest", "Slowest", "",
+               "Size", "Ducts timed", "Avg min", "Median min", "Fastest", "Slowest"]]
+TIMED = timed("A", D_("C")) + [""] + timed("H", D_("E"))
+OPEN_HEAD = [[f'="OPEN NOW — started, not finished yet: "&COUNTIF({D_("G")}, "open")&'
+              f'"   (still open after the shift = the finish scan was missed)"']]
+OPEN_COLS = [["Started", "Finisher", "Barcode", "Size", "Open (min)"]]
+OPEN = [f'=IFERROR(SORT(LET(o, FILTER({{{D_("A")}, {D_("C")}, {D_("D")}, {D_("E")}}}, {D_("G")}="open"), '
+        f'HSTACK(o, MAP(INDEX(o, 0, 1), LAMBDA(a, ROUND((NOW() - a) * 1440, 0))))), 1, TRUE), "none")']
+
 # ---------------- formatting helpers ----------------
 NAVY = {"red": .07, "green": .16, "blue": .25}
 TINT = {"red": .91, "green": .94, "blue": .97}
@@ -200,7 +248,8 @@ def ensure_tabs():
     """Create missing tabs; wipe the formula tabs in place (same sheetId) so links survive."""
     meta = gs.get_meta(SID, fields="sheets(properties(sheetId,title,index),conditionalFormats,merges)")["sheets"]
     have = {s["properties"]["title"]: s for s in meta}
-    spec = {"Dashboard": (0, TEAM_ROW + 2, 12), "Shift Log": (2, 2000, 10), "Cycles": (3, 50000, 9), "Shifts": (4, 20, 6)}
+    spec = {"Dashboard": (0, DASH_ROWS, 13), "Ducts": (2, 50000, 7), "Shift Log": (3, 2000, 10),
+            "Cycles": (4, 50000, 9), "Shifts": (5, 20, 6)}
     reqs = []
     for title, (idx, rows, cols) in spec.items():
         s = have.get(title)
@@ -228,7 +277,7 @@ def ensure_tabs():
 
 def main():
     new_shifts, ids = ensure_tabs()
-    d, lg, c, sh = ids["Dashboard"], ids["Shift Log"], ids["Cycles"], ids["Shifts"]
+    d, lg, c, sh, dk = ids["Dashboard"], ids["Shift Log"], ids["Cycles"], ids["Shifts"], ids["Ducts"]
 
     data = [
         {"range": "Cycles!A1", "values": [["Timestamp", "Finisher", "Barcode", "Previous scan (same finisher)",
@@ -240,6 +289,14 @@ def main():
         {"range": "Dashboard!A1", "values": DASH},
         {"range": f"Dashboard!A{F0}", "values": [FIN]},
         {"range": f"Dashboard!A{TEAM_ROW}", "values": [TEAM]},
+        {"range": "Ducts!A1", "values": [["Started", "Finished", "Finisher", "Barcode", "Size", "Minutes", "Status"]]},
+        {"range": "Ducts!A2", "values": [[DUCTS]]},
+        {"range": f"Dashboard!A{T_HEAD}", "values": TIMED_HEAD},
+        {"range": f"Dashboard!A{T_COLS}", "values": TIMED_COLS},
+        {"range": f"Dashboard!A{T0_}", "values": [TIMED]},
+        {"range": f"Dashboard!A{O_HEAD}", "values": OPEN_HEAD},
+        {"range": f"Dashboard!A{O_COLS}", "values": OPEN_COLS},
+        {"range": f"Dashboard!A{O0}", "values": [OPEN]},
     ]
     if new_shifts:
         data.insert(0, {"range": "Shifts!A1", "values": SHIFTS})
@@ -275,6 +332,17 @@ def main():
         {"addConditionalFormatRule": {"index": 1, "rule": {"ranges": [rng(c, 1, 50000, 7, 8)], "booleanRule": {
             "condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": "outside shift"}]},
             "format": {"textFormat": {"foregroundColor": {"red": .75, "green": .2, "blue": .15}, "bold": True}}}}}},
+        # Ducts
+        fmt(rng(dk, 0, 1, 0, 7), {"backgroundColor": NAVY, "textFormat": WHITE_B, "horizontalAlignment": "CENTER"}),
+        fmt(rng(dk, 1, 50000, 0, 2), {"numberFormat": {"type": "DATE_TIME", "pattern": "m/d h:mm:ss AM/PM"}}),
+        fmt(rng(dk, 1, 50000, 4, 7), {"horizontalAlignment": "CENTER"}),
+        fmt(rng(dk, 1, 50000, 5, 6), num("0.0")),
+        width(dk, 0, 2, 150), width(dk, 2, 7, 95),
+        {"updateSheetProperties": {"properties": {"sheetId": dk, "gridProperties": {"frozenRowCount": 1}},
+                                   "fields": "gridProperties.frozenRowCount"}},
+        {"addConditionalFormatRule": {"index": 0, "rule": {"ranges": [rng(dk, 1, 50000, 6, 7)], "booleanRule": {
+            "condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": "open"}]},
+            "format": {"textFormat": {"foregroundColor": {"red": .75, "green": .45, "blue": 0}, "bold": True}}}}}},
         # Shift Log
         fmt(rng(lg, 0, 1, 0, 10), {"backgroundColor": NAVY, "textFormat": WHITE_B, "horizontalAlignment": "CENTER"}),
         fmt(rng(lg, 1, 2000, 0, 1), {"numberFormat": {"type": "DATE", "pattern": "ddd m/d/yyyy"}}),
@@ -312,7 +380,20 @@ def main():
             "booleanRule": {"condition": {"type": "NUMBER_LESS", "values": [{"userEnteredValue": "0.5"}]},
                             "format": {"backgroundColor": {"red": .99, "green": .89, "blue": .87},
                                        "textFormat": {"foregroundColor": {"red": .7, "green": .15, "blue": .1}, "bold": True}}}}}},
-        width(d, 0, 1, 130), width(d, 1, 12, 92),
+        # lower half: actual time per duct + open ducts
+        fmt(rng(d, T_HEAD - 1, T_HEAD, 0, 13), {"textFormat": {"fontSize": 13, "bold": True, "foregroundColor": NAVY}}),
+        fmt(rng(d, T_COLS - 1, T_COLS, 0, 6), {"backgroundColor": NAVY, "textFormat": WHITE_B, "horizontalAlignment": "CENTER"}),
+        fmt(rng(d, T_COLS - 1, T_COLS, 7, 13), {"backgroundColor": NAVY, "textFormat": WHITE_B, "horizontalAlignment": "CENTER"}),
+        fmt(rng(d, T0_ - 1, T1_, 0, 1), {"textFormat": {"bold": True}}),
+        fmt(rng(d, T0_ - 1, T1_, 7, 8), {"textFormat": {"bold": True}, "horizontalAlignment": "CENTER"}),
+        fmt(rng(d, T0_ - 1, T1_, 1, 2), num("0")), fmt(rng(d, T0_ - 1, T1_, 2, 6), num("0.0")),
+        fmt(rng(d, T0_ - 1, T1_, 8, 9), num("0")), fmt(rng(d, T0_ - 1, T1_, 9, 13), num("0.0")),
+        fmt(rng(d, O_HEAD - 1, O_HEAD, 0, 13), {"textFormat": {"fontSize": 13, "bold": True,
+                                                              "foregroundColor": {"red": .75, "green": .45, "blue": 0}}}),
+        fmt(rng(d, O_COLS - 1, O_COLS, 0, 5), {"backgroundColor": NAVY, "textFormat": WHITE_B, "horizontalAlignment": "CENTER"}),
+        fmt(rng(d, O0 - 1, DASH_ROWS, 0, 1), {"numberFormat": {"type": "DATE_TIME", "pattern": "m/d h:mm AM/PM"}}),
+        fmt(rng(d, O0 - 1, DASH_ROWS, 1, 5), {"horizontalAlignment": "CENTER"}),
+        width(d, 0, 1, 130), width(d, 1, 13, 92),
         {"updateDimensionProperties": {"range": {"sheetId": d, "dimension": "ROWS", "startIndex": 6, "endIndex": 7},
                                        "properties": {"pixelSize": 40}, "fields": "pixelSize"}},
         {"updateSheetProperties": {"properties": {"sheetId": d, "gridProperties": {"frozenRowCount": 7, "hideGridlines": True}},
@@ -321,7 +402,7 @@ def main():
         {"updateSpreadsheetProperties": {"properties": {"autoRecalc": "MINUTE"}, "fields": "autoRecalc"}},
     ]
     gs.batch_update(SID, reqs)
-    print("built Dashboard, Shift Log, Cycles" + (", Shifts (new)" if new_shifts else " (Shifts kept)"))
+    print("built Dashboard, Ducts, Shift Log, Cycles" + (", Shifts (new)" if new_shifts else " (Shifts kept)"))
 
 
 if __name__ == "__main__":

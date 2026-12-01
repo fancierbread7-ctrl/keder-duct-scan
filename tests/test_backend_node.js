@@ -1,60 +1,22 @@
 // Runs backend/Code.js against in-memory fakes of the Apps Script services.
 //   node tests/test_backend_node.js
-const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
-
-function load() {
-  const rows = [];                       // the response sheet, header excluded
-  const props = {};
-  const sheet = {
-    getLastRow: () => rows.length + 1,
-    appendRow: r => rows.push(r),
-    getRange: (row, col, n = 1, w = 1) => ({
-      getValue: () => rows[row - 2][col - 1],
-      getValues: () => rows.slice(row - 2, row - 2 + n).map(r => r.slice(col - 1, col - 1 + w)),
-      createTextFinder: text => {
-        let mc = false;
-        const f = {
-          matchEntireCell: () => f, matchCase: v => { mc = v; return f; },
-          findNext: () => {
-            for (let i = row - 2; i < row - 2 + n; i++) {
-              const a = String(rows[i][col - 1]), b = String(text);
-              if (mc ? a === b : a.toUpperCase() === b.toUpperCase()) return { getRow: () => i + 2 };
-            }
-            return null;
-          }
-        };
-        return f;
-      }
-    })
-  };
-  const ss = { getId: () => 'SHEET', getUrl: () => 'u', getSheetByName: n => n === 'Form Responses 1' ? sheet : null,
-               getSheets: () => [sheet], deleteSheet() {} };
-  const item = () => { const o = { setTitle: () => o, setChoiceValues: () => o, setRequired: () => o }; return o; };
-  const form = { setDescription: () => form, addListItem: item, addTextItem: item, setDestination() {},
-                 getId: () => 'FORM', getEditUrl: () => 'e' };
-  const ctx = {
-    rows,
-    PropertiesService: { getScriptProperties: () => ({
-      getProperty: k => props[k] || null, setProperties: o => Object.assign(props, o) }) },
-    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
-    FormApp: { create: () => form, openById: () => form, DestinationType: { SPREADSHEET: 1 } },
-    SpreadsheetApp: { create: () => ss, openById: () => ss, flush() {} },
-    Utilities: { sleep() {}, formatDate: d => d.toISOString().slice(11, 19) },
-    Session: { getScriptTimeZone: () => 'America/Chicago' },
-    ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ setMimeType: () => JSON.parse(s) }) },
-    Logger: { log() {} }, Date, JSON, String, Number
-  };
-  vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'backend', 'Code.js'), 'utf8'), ctx);
-  return ctx;
-}
+const assert = require('assert');
+const { load } = require('./fake_gas');
 
 let pass = 0;
 const t = (name, fn) => { fn(); pass++; console.log('  ok  ' + name); };
-const g = load();
-const post = code => g.doPost({ postData: { contents: JSON.stringify({ code }) } });
+const MIN = 60 * 1000;
+const T0 = Date.now() - 60 * MIN;                         // an hour ago
+const at = m => String(T0 + m * MIN);                     // phone scan time, m minutes after T0
+const scan = (g, code, o = {}) => g.doGet({ parameter: { code, v: '7', ...o } });
+const data = g => g.grid.slice(1).map(r => [...r]);
+
+// two real pre-v7 rows: single completion scans, no Event/Size columns
+const LEGACY = () => [[new Date(T0 - 1440 * MIN), 'PLM', '94', 'PLM-94'],
+                      [new Date(T0 - 1430 * MIN), 'STR', '7', 'STR-7']];
 
 t('parse: alias + number, dash optional, zeros and case folded', () => {
+  const g = load();
   assert.deepStrictEqual({ ...g.parseCode('DCT-1234') }, { finisher: 'DCT', item: '1234', code: 'DCT-1234' });
   assert.strictEqual(g.parseCode('dct1').code, 'DCT-1');
   assert.strictEqual(g.parseCode(' PLM-0007 ').code, 'PLM-7');
@@ -65,49 +27,133 @@ t('parse: alias + number, dash optional, zeros and case folded', () => {
   assert.strictEqual(g.parseCode(''), null);
 });
 
-t('first scan is recorded as Timestamp, Finisher, Item #, Barcode', () => {
-  const r = post('DCT-1234');
-  assert.strictEqual(r.ok, true); assert.strictEqual(r.dup, false);
-  assert.strictEqual(r.finisher, 'DCT'); assert.strictEqual(r.item, '1234');
-  assert.strictEqual(g.rows.length, 1);
-  assert.ok(g.rows[0][0] instanceof Date);
-  assert.deepStrictEqual([...g.rows[0].slice(1)], ['DCT', '1234', 'DCT-1234']);
+t('v7 first scan without a size writes nothing and asks for one', () => {
+  const g = load(LEGACY());
+  const r = scan(g, 'DCT-1', { t: at(0) });
+  assert.strictEqual(r.needSize, true); assert.ok(r.sizes.length > 0);
+  assert.strictEqual(data(g).length, 2);
 });
 
-t('the same sticker again is a dup, nothing appended, original time returned', () => {
-  const r = post('DCT-1234');
-  assert.strictEqual(r.dup, true); assert.strictEqual(g.rows.length, 1);
-  assert.strictEqual(r.at, g.rows[0][0].toISOString().slice(11, 19));
+t('first scan with a size is a START row: time, finisher, item, code, START, size', () => {
+  const g = load(LEGACY());
+  const r = scan(g, 'DCT-1', { size: '6"', t: at(0) });
+  assert.strictEqual(r.event, 'START'); assert.strictEqual(r.dup, false); assert.strictEqual(r.size, '6"');
+  const row = data(g)[2];
+  assert.strictEqual(row[0].getTime(), T0);               // the phone's scan time, not the server's
+  assert.deepStrictEqual(row.slice(1), ['DCT', '1', 'DCT-1', 'START', '6"']);
+  assert.deepStrictEqual([...g.grid[0].slice(4)], ['Event', 'Size']);
 });
 
-t('dup is caught through zero-padding / lowercase / missing dash', () => {
-  for (const c of ['DCT-01234', 'dct-1234', 'DCT1234']) assert.strictEqual(post(c).dup, true, c);
-  assert.strictEqual(g.rows.length, 1);
+t('pre-v7 rows are never changed', () => {
+  const g = load(LEGACY()); const before = JSON.stringify(LEGACY().map(r => r.map(String)));
+  scan(g, 'DCT-1', { size: '6"', t: at(0) }); scan(g, 'DCT-1', { t: at(9) }); scan(g, 'PLM-94', { t: at(10) });
+  assert.strictEqual(JSON.stringify(data(g).slice(0, 2).map(r => r.slice(0, 4).map(String))), before);
+});
+
+t('second scan inside the 30 s hold is ignored', () => {
+  const g = load();
+  scan(g, 'DCT-1', { size: '6"', t: at(0) });
+  const r = scan(g, 'DCT-1', { t: String(T0 + 25 * 1000) });
+  assert.strictEqual(r.held, true); assert.strictEqual(r.dup, true); assert.strictEqual(data(g).length, 1);
+});
+
+t('second scan after the hold is the FINISH, size carried over, minutes reported', () => {
+  const g = load();
+  scan(g, 'DCT-1', { size: '6"', t: at(0) });
+  const r = scan(g, 'DCT-1', { t: at(14) });
+  assert.strictEqual(r.event, 'FINISH'); assert.strictEqual(r.dup, false);
+  assert.strictEqual(r.mins, 14); assert.strictEqual(r.size, '6"');
+  assert.deepStrictEqual(data(g)[1].slice(1), ['DCT', '1', 'DCT-1', 'FINISH', '6"']);
+});
+
+t('a size sent with the finish scan does not change the start size', () => {
+  const g = load();
+  scan(g, 'DCT-1', { size: '6"', t: at(0) });
+  assert.strictEqual(scan(g, 'DCT-1', { size: '10"', t: at(5) }).size, '6"');
+});
+
+t('third scan is a duplicate, nothing written', () => {
+  const g = load();
+  scan(g, 'DCT-1', { size: '6"', t: at(0) }); scan(g, 'DCT-1', { t: at(14) });
+  const r = scan(g, 'DCT-1', { t: at(20) });
+  assert.strictEqual(r.dup, true); assert.strictEqual(r.event, 'FINISH'); assert.strictEqual(data(g).length, 2);
+});
+
+t('a pre-v7 sticker is already finished: any new scan is a duplicate', () => {
+  const g = load(LEGACY());
+  const r = scan(g, 'PLM-0094', { size: '4"', t: at(0) });
+  assert.strictEqual(r.dup, true); assert.strictEqual(data(g).length, 2);
+});
+
+t('dup and finish are found through zero-padding / lowercase / missing dash', () => {
+  const g = load();
+  scan(g, 'DCT-1234', { size: '8"', t: at(0) });
+  assert.strictEqual(scan(g, 'dct01234', { t: at(5) }).event, 'FINISH');
+  for (const c of ['DCT-01234', 'dct-1234', 'DCT1234']) assert.strictEqual(scan(g, c, { t: at(6) }).dup, true, c);
+  assert.strictEqual(data(g).length, 2);
 });
 
 t('same number, different finisher is a different duct', () => {
-  assert.strictEqual(post('PLM-1234').dup, false); assert.strictEqual(g.rows.length, 2);
+  const g = load();
+  scan(g, 'DCT-5', { size: '4"', t: at(0) });
+  assert.strictEqual(scan(g, 'PLM-5', { size: '4"', t: at(0) }).event, 'START');
+});
+
+t('a size not on the list counts as no size', () => {
+  const g = load();
+  assert.strictEqual(scan(g, 'DCT-1', { size: '99"', t: at(0) }).needSize, true);
+  assert.strictEqual(data(g).length, 0);
+});
+
+t('old v6 phones (no v, no size) are still recorded, never lost', () => {
+  const g = load();
+  const a = g.doGet({ parameter: { code: 'STR-9' } });
+  assert.strictEqual(a.event, 'START'); assert.strictEqual(a.dup, false);
+  assert.deepStrictEqual(data(g)[0].slice(4), ['START', '']);
+  const b = g.doPost({ postData: { contents: JSON.stringify({ code: 'CTR-3' }) } });
+  assert.strictEqual(b.event, 'START'); assert.strictEqual(data(g).length, 2);
+});
+
+t('phone time is used for offline scans, but a wild clock falls back to server time', () => {
+  const g = load();
+  scan(g, 'DCT-1', { size: '6"', t: String(Date.now() - 5 * 3600 * 1000) });   // 5 h late: kept
+  assert.ok(Math.abs(data(g)[0][0].getTime() - (Date.now() - 5 * 3600 * 1000)) < 1000);
+  scan(g, 'DCT-2', { size: '6"', t: String(Date.now() + 3600 * 1000) });       // 1 h ahead: rejected
+  assert.ok(Math.abs(data(g)[1][0].getTime() - Date.now()) < 5000);
+  scan(g, 'DCT-3', { size: '6"', t: 'garbage' });
+  assert.ok(Math.abs(data(g)[2][0].getTime() - Date.now()) < 5000);
 });
 
 t('unknown alias and junk are refused, not written', () => {
-  const a = post('XYZ-5'); assert.strictEqual(a.ok, false); assert.match(a.error, /Unknown finisher XYZ/);
-  const b = post('hello'); assert.strictEqual(b.ok, false); assert.match(b.error, /Not a duct label/);
-  assert.strictEqual(g.rows.length, 2);
+  const g = load();
+  const a = scan(g, 'XYZ-5', { size: '6"' }); assert.strictEqual(a.ok, false); assert.match(a.error, /Unknown finisher XYZ/);
+  const b = scan(g, 'hello'); assert.strictEqual(b.ok, false); assert.match(b.error, /Not a duct label/);
+  assert.strictEqual(data(g).length, 0);
 });
 
-t('GET ?codes lists every code with its time', () => {
+t('?codes=2 gives each sticker once: started (with size + start time) or finished', () => {
+  const g = load(LEGACY());
+  scan(g, 'DCT-1', { size: '6"', t: at(0) });
+  scan(g, 'DCT-2', { size: '8"', t: at(1) }); scan(g, 'DCT-2', { t: at(9) });
+  const r = g.doGet({ parameter: { codes: '2' } });
+  assert.strictEqual(r.hold, 30); assert.ok(r.sizes.includes('6"'));
+  const m = Object.fromEntries(r.codes.map(c => [c[0], c]));
+  assert.deepStrictEqual(Object.keys(m).sort(), ['DCT-1', 'DCT-2', 'PLM-94', 'STR-7']);
+  assert.strictEqual(m['DCT-1'][1], 'S'); assert.strictEqual(m['DCT-1'][3], '6"'); assert.strictEqual(m['DCT-1'][4], T0);
+  assert.strictEqual(m['DCT-2'][1], 'F'); assert.strictEqual(m['DCT-2'][3], '8"');
+  assert.strictEqual(m['PLM-94'][1], 'F');
+});
+
+t('?codes=1 (v6 phones) lists only finished stickers, so their 2nd scan can finish', () => {
+  const g = load(LEGACY());
+  scan(g, 'DCT-1', { size: '6"', t: at(0) });
   const r = g.doGet({ parameter: { codes: '1' } });
-  assert.deepStrictEqual([...r.codes.map(c => c[0])], ['DCT-1234', 'PLM-1234']);
+  assert.deepStrictEqual(r.codes.map(c => c[0]).sort(), ['PLM-94', 'STR-7']);
 });
 
-t('GET ?code= records and dedupes the same as POST', () => {
-  const a = g.doGet({ parameter: { code: 'STR-9' } }); assert.strictEqual(a.dup, false);
-  const b = g.doGet({ parameter: { code: 'STR-09' } }); assert.strictEqual(b.dup, true);
-  assert.strictEqual(g.rows.length, 3);
-});
-
-t('setup is idempotent', () => {
-  g.setup(); g.setup(); assert.strictEqual(g.rows.length, 3);
+t('setup is idempotent and writes nothing', () => {
+  const g = load(LEGACY());
+  g.setup(); g.setup(); assert.strictEqual(data(g).length, 2);
 });
 
 console.log(pass + ' passed');
